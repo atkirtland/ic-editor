@@ -1,0 +1,156 @@
+/**
+ * @fileoverview Data model and interaction logic for interaction nets.
+ */
+
+/**
+ * The type of an agent, corresponding to the basic interaction combinators.
+ * @typedef {'ε' | 'δ' | 'γ'} AgentType
+ */
+
+/**
+ * Represents an agent in the interaction net.
+ * @typedef {object} Agent
+ * @property {string} id - A unique identifier for the agent.
+ * @property {AgentType} type - The type of the agent (ε, δ, or γ).
+ * @property {Array<{agentId: string, portIndex: number} | null>} ports
+ */
+
+/**
+ * Represents the entire interaction net as a collection of agents.
+ * @typedef {Object<string, Agent>} Net
+ */
+
+let nextAgentId = 0;
+
+/** Creates a new Eraser (ε) agent. */
+export function createEraserAgent() {
+  return { id: `agent_${nextAgentId++}`, type: "ε", ports: [null] };
+}
+
+/** Creates a new Duplicator (δ) agent. */
+export function createDuplicatorAgent() {
+  return { id: `agent_${nextAgentId++}`, type: "δ", ports: [null, null, null] };
+}
+
+/** Creates a new Constructor (γ) agent. */
+export function createConstructorAgent() {
+  return { id: `agent_${nextAgentId++}`, type: "γ", ports: [null, null, null] };
+}
+
+/**
+ * Connects two ports in the net.
+ * @param {Net} net
+ * @param {string} agentId1
+ * @param {number} portIndex1
+ * @param {string} agentId2
+ * @param {number} portIndex2
+ */
+export function connect(net, agentId1, portIndex1, agentId2, portIndex2) {
+  if (net[agentId1] && net[agentId2]) {
+    net[agentId1].ports[portIndex1] = {
+      agentId: agentId2,
+      portIndex: portIndex2,
+    };
+    net[agentId2].ports[portIndex2] = {
+      agentId: agentId1,
+      portIndex: portIndex1,
+    };
+  }
+}
+
+/**
+ * Performs an interaction between two agents in an active pair.
+ * @param {Net} net
+ * @param {string} agentId1
+ * @param {string} agentId2
+ * @returns {Net} The modified net.
+ */
+export function interact(net, agentId1, agentId2) {
+  const agent1 = net[agentId1];
+  const agent2 = net[agentId2];
+
+  if (!agent1 || !agent2) return net;
+
+  const interactionType = [agent1.type, agent2.type].sort().join("");
+
+  // Rule: δ ↔ γ (Duplication)
+  if (interactionType === "γδ") {
+    const delta = agent1.type === "δ" ? agent1 : agent2;
+    const gamma = agent1.type === "γ" ? agent1 : agent2;
+
+    const gammaA = createConstructorAgent();
+    const gammaB = createConstructorAgent();
+    net[gammaA.id] = gammaA;
+    net[gammaB.id] = gammaB;
+
+    const deltaAux1 = delta.ports[1];
+    const deltaAux2 = delta.ports[2];
+    const gammaAux1 = gamma.ports[1];
+    const gammaAux2 = gamma.ports[2];
+
+    if (deltaAux1)
+      connect(net, deltaAux1.agentId, deltaAux1.portIndex, gammaA.id, 0);
+    if (deltaAux2)
+      connect(net, deltaAux2.agentId, deltaAux2.portIndex, gammaB.id, 0);
+    if (gammaAux1)
+      connect(net, gammaAux1.agentId, gammaAux1.portIndex, gammaA.id, 1);
+    if (gammaAux1)
+      connect(net, gammaAux1.agentId, gammaAux1.portIndex, gammaB.id, 1); // Duplicate connection
+    if (gammaAux2)
+      connect(net, gammaAux2.agentId, gammaAux2.portIndex, gammaA.id, 2);
+    if (gammaAux2)
+      connect(net, gammaAux2.agentId, gammaAux2.portIndex, gammaB.id, 2); // Duplicate connection
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+  // Rule: ε ↔ γ (Erasing)
+  else if (interactionType === "γε") {
+    const gamma = agent1.type === "γ" ? agent1 : agent2;
+
+    const eraserA = createEraserAgent();
+    const eraserB = createEraserAgent();
+    net[eraserA.id] = eraserA;
+    net[eraserB.id] = eraserB;
+
+    const gammaAux1 = gamma.ports[1];
+    const gammaAux2 = gamma.ports[2];
+
+    if (gammaAux1)
+      connect(net, gammaAux1.agentId, gammaAux1.portIndex, eraserA.id, 0);
+    if (gammaAux2)
+      connect(net, gammaAux2.agentId, gammaAux2.portIndex, eraserB.id, 0);
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+  // Rule: δ ↔ δ (Annihilation)
+  else if (interactionType === "δδ") {
+    const delta1Aux1 = agent1.ports[1];
+    const delta1Aux2 = agent1.ports[2];
+    const delta2Aux1 = agent2.ports[1];
+    const delta2Aux2 = agent2.ports[2];
+
+    if (delta1Aux1 && delta2Aux1)
+      connect(
+        net,
+        delta1Aux1.agentId,
+        delta1Aux1.portIndex,
+        delta2Aux1.agentId,
+        delta2Aux1.portIndex,
+      );
+    if (delta1Aux2 && delta2Aux2)
+      connect(
+        net,
+        delta1Aux2.agentId,
+        delta1Aux2.portIndex,
+        delta2Aux2.agentId,
+        delta2Aux2.portIndex,
+      );
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+
+  return net;
+}

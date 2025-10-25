@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Interaction Nets Explorer</title>
+
+    <!-- Link to the external CSS file -->
+    <link rel="stylesheet" href="css/style.css" />
+
+    <!-- Include the Cytoscape.js library from a CDN -->
+    <script src="https://unpkg.com/cytoscape/dist/cytoscape.min.js"></script>
+  </head>
+  <body>
+    <!-- The container where the graph will be rendered -->
+    <div id="cy" class="cytoscape-container"></div>
+
+    <!-- The control panel for user actions -->
+    <div id="controls">
+      <h3>Controls</h3>
+      <button id="addEraser">Add Eraser (ε)</button>
+      <button id="addDuplicator">Add Duplicator (δ)</button>
+      <button id="addConstructor">Add Constructor (γ)</button>
+      <hr />
+      <button id="clearAll">Clear All Nodes</button>
+      <hr />
+      <label for="agent-type-select">Right-click adds:</label>
+      <select id="agent-type-select">
+        <option value="ε">Eraser (ε)</option>
+        <option value="δ" selected>Duplicator (δ)</option>
+        <option value="γ">Constructor (γ)</option>
+      </select>
+      <p class="info">
+        Click an active pair (connected by a thick line) to interact.
+      </p>
+    </div>
+
+    <!-- Link to the main JavaScript module. This will handle importing the others. -->
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
