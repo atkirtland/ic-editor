@@ -50,6 +50,7 @@ export class CanvasEditor {
     this.canvas.addEventListener('mousedown', this.handleMouseDown.bind(this));
     this.canvas.addEventListener('mousemove', this.handleMouseMove.bind(this));
     this.canvas.addEventListener('mouseup', this.handleMouseUp.bind(this));
+    this.canvas.addEventListener('dblclick', this.handleDoubleClick.bind(this));
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     
     // Handle window resize
@@ -64,8 +65,25 @@ export class CanvasEditor {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     
-    // Handle right-click for panning
+    // Handle right-click for connection deletion, node deletion, and panning
     if (e.button === 2) { // Right mouse button
+      // Check if clicking on a connection (edge) to delete it
+      const connection = this.getConnectionAt(x, y);
+      if (connection) {
+        // Delete the connection
+        this.deleteConnection(connection);
+        return;
+      }
+      
+      // Check if clicking on a node to delete it
+      const node = this.getNodeAt(x, y);
+      if (node) {
+        // Delete the node
+        this.deleteNode(node);
+        return;
+      }
+      
+      // Otherwise start panning
       this.isPanning = true;
       this.panStart = { x, y };
       this.canvas.style.cursor = 'grabbing';
@@ -74,11 +92,10 @@ export class CanvasEditor {
     
     // Handle left-click for node/port interactions
     if (e.button === 0) { // Left mouse button
-      // Check if clicking on a connection (edge)
+      // Check if clicking on an active pair (principal connection)
       const connection = this.getConnectionAt(x, y);
-      if (connection) {
-        // Delete the connection
-        this.deleteConnection(connection);
+      if (connection && this.isPrincipalConnection(connection)) {
+        this.interactWithPair(connection);
         return;
       }
       
@@ -153,6 +170,19 @@ export class CanvasEditor {
     this.dragNode = null;
     this.isPanning = false;
     this.canvas.style.cursor = 'grab';
+  }
+
+  handleDoubleClick(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    // Check if double-clicking on a triangle node to rotate it
+    const node = this.getNodeAt(x, y);
+    if (node && node.type === 'triangle') {
+      // Toggle triangle orientation
+      node.orientation = node.orientation === 'down' ? 'up' : 'down';
+    }
   }
 
   getNodeAt(x, y) {
@@ -331,12 +361,241 @@ export class CanvasEditor {
     }
   }
 
+  isPrincipalConnection(connection) {
+    // Only connections between top ports of non-α nodes are active pairs
+    return connection.from.port === 'top' && 
+           connection.to.port === 'top' &&
+           connection.from.node.label !== 'α' && 
+           connection.to.node.label !== 'α';
+  }
+
+  interactWithPair(connection) {
+    const fromNode = connection.from.node;
+    const toNode = connection.to.node;
+    
+    // Remove the principal connection
+    this.deleteConnection(connection);
+    
+    // Apply interaction rules based on node types
+    if (fromNode.label === 'ε' && toNode.label === 'ε') {
+      // ε-ε interaction: both nodes are erased
+      this.deleteNode(fromNode);
+      this.deleteNode(toNode);
+    } else if (fromNode.label === 'δ' && toNode.label === 'δ') {
+      // δ-δ interaction: cross-connect the auxiliary ports
+      this.duplicatorInteraction(fromNode, toNode);
+    } else if (fromNode.label === 'γ' && toNode.label === 'γ') {
+      // γ-γ interaction: cross-connect the auxiliary ports
+      this.constructorInteraction(fromNode, toNode);
+    } else if ((fromNode.label === 'δ' && toNode.label === 'γ') || 
+               (fromNode.label === 'γ' && toNode.label === 'δ')) {
+      // δ-γ interaction: cross-connect auxiliary ports
+      this.duplicatorConstructorInteraction(fromNode, toNode);
+    } else if ((fromNode.label === 'ε' && toNode.label === 'δ') || 
+               (fromNode.label === 'δ' && toNode.label === 'ε')) {
+      // ε-δ interaction: connect ε to δ's auxiliary ports
+      this.eraserDuplicatorInteraction(fromNode, toNode);
+    } else if ((fromNode.label === 'ε' && toNode.label === 'γ') || 
+               (fromNode.label === 'γ' && toNode.label === 'ε')) {
+      // ε-γ interaction: connect ε to γ's auxiliary ports
+      this.eraserConstructorInteraction(fromNode, toNode);
+    }
+  }
+
+  deleteNode(node) {
+    // Remove all connections involving this node
+    this.connections = this.connections.filter(conn => 
+      conn.from.node !== node && conn.to.node !== node
+    );
+    
+    // Remove the node
+    const index = this.nodes.indexOf(node);
+    if (index > -1) {
+      this.nodes.splice(index, 1);
+    }
+  }
+
+  duplicatorInteraction(duplicator1, duplicator2) {
+    // δ-δ interaction: cross-connect auxiliary ports
+    // Connect duplicator1's left auxiliary to duplicator2's right auxiliary
+    // Connect duplicator1's right auxiliary to duplicator2's left auxiliary
+    
+    // Find auxiliary connections for both duplicators
+    const duplicator1Left = this.findAuxiliaryConnection(duplicator1, 'bottom-left');
+    const duplicator1Right = this.findAuxiliaryConnection(duplicator1, 'bottom-right');
+    const duplicator2Left = this.findAuxiliaryConnection(duplicator2, 'bottom-left');
+    const duplicator2Right = this.findAuxiliaryConnection(duplicator2, 'bottom-right');
+    
+    // Cross-connect: left1 ↔ right2, right1 ↔ left2
+    if (duplicator1Left && duplicator2Right) {
+      this.createConnectionBetweenNodes(duplicator1Left.to.node, duplicator1Left.to.port, 
+                                       duplicator2Right.to.node, duplicator2Right.to.port);
+    }
+    if (duplicator1Right && duplicator2Left) {
+      this.createConnectionBetweenNodes(duplicator1Right.to.node, duplicator1Right.to.port,
+                                       duplicator2Left.to.node, duplicator2Left.to.port);
+    }
+    
+    // Remove the original duplicators
+    this.deleteNode(duplicator1);
+    this.deleteNode(duplicator2);
+  }
+
+  constructorInteraction(constructor1, constructor2) {
+    // γ-γ interaction: cross-connect auxiliary ports
+    // Find auxiliary connections for both constructors
+    const constructor1Left = this.findAuxiliaryConnection(constructor1, 'bottom-left');
+    const constructor1Right = this.findAuxiliaryConnection(constructor1, 'bottom-right');
+    const constructor2Left = this.findAuxiliaryConnection(constructor2, 'bottom-left');
+    const constructor2Right = this.findAuxiliaryConnection(constructor2, 'bottom-right');
+    
+    // Cross-connect: left1 ↔ right2, right1 ↔ left2
+    if (constructor1Left && constructor2Right) {
+      this.createConnectionBetweenNodes(constructor1Left.to.node, constructor1Left.to.port, 
+                                       constructor2Right.to.node, constructor2Right.to.port);
+    }
+    if (constructor1Right && constructor2Left) {
+      this.createConnectionBetweenNodes(constructor1Right.to.node, constructor1Right.to.port,
+                                       constructor2Left.to.node, constructor2Left.to.port);
+    }
+    
+    // Remove the original constructors
+    this.deleteNode(constructor1);
+    this.deleteNode(constructor2);
+  }
+
+  duplicatorConstructorInteraction(duplicator, constructor) {
+    // δ-γ interaction: cross-connect auxiliary ports
+    // Find auxiliary connections
+    const duplicatorLeft = this.findAuxiliaryConnection(duplicator, 'bottom-left');
+    const duplicatorRight = this.findAuxiliaryConnection(duplicator, 'bottom-right');
+    const constructorLeft = this.findAuxiliaryConnection(constructor, 'bottom-left');
+    const constructorRight = this.findAuxiliaryConnection(constructor, 'bottom-right');
+    
+    // Cross-connect: δ's left ↔ γ's right, δ's right ↔ γ's left
+    if (duplicatorLeft && constructorRight) {
+      this.createConnectionBetweenNodes(duplicatorLeft.to.node, duplicatorLeft.to.port, 
+                                       constructorRight.to.node, constructorRight.to.port);
+    }
+    if (duplicatorRight && constructorLeft) {
+      this.createConnectionBetweenNodes(duplicatorRight.to.node, duplicatorRight.to.port,
+                                       constructorLeft.to.node, constructorLeft.to.port);
+    }
+    
+    // Remove the original nodes
+    this.deleteNode(duplicator);
+    this.deleteNode(constructor);
+  }
+
+  eraserDuplicatorInteraction(eraser, duplicator) {
+    // ε-δ interaction: create two new ε nodes and connect them to δ's auxiliary ports
+    // Find δ's auxiliary connections
+    const duplicatorLeft = this.findAuxiliaryConnection(duplicator, 'bottom-left');
+    const duplicatorRight = this.findAuxiliaryConnection(duplicator, 'bottom-right');
+    
+    // Create two new ε nodes
+    const newEraser1 = this.createNodeAt('ε', eraser.x - 30, eraser.y);
+    const newEraser2 = this.createNodeAt('ε', eraser.x + 30, eraser.y);
+    
+    // Connect each new ε to one of δ's auxiliary connections
+    if (duplicatorLeft) {
+      this.createConnectionBetweenNodes(newEraser1, 'top', duplicatorLeft.to.node, duplicatorLeft.to.port);
+    }
+    if (duplicatorRight) {
+      this.createConnectionBetweenNodes(newEraser2, 'top', duplicatorRight.to.node, duplicatorRight.to.port);
+    }
+    
+    // Remove the original nodes
+    this.deleteNode(eraser);
+    this.deleteNode(duplicator);
+  }
+
+  eraserConstructorInteraction(eraser, constructor) {
+    // ε-γ interaction: create two new ε nodes and connect them to γ's auxiliary ports
+    // Find γ's auxiliary connections
+    const constructorLeft = this.findAuxiliaryConnection(constructor, 'bottom-left');
+    const constructorRight = this.findAuxiliaryConnection(constructor, 'bottom-right');
+    
+    // Create two new ε nodes
+    const newEraser1 = this.createNodeAt('ε', eraser.x - 30, eraser.y);
+    const newEraser2 = this.createNodeAt('ε', eraser.x + 30, eraser.y);
+    
+    // Connect each new ε to one of γ's auxiliary connections
+    if (constructorLeft) {
+      this.createConnectionBetweenNodes(newEraser1, 'top', constructorLeft.to.node, constructorLeft.to.port);
+    }
+    if (constructorRight) {
+      this.createConnectionBetweenNodes(newEraser2, 'top', constructorRight.to.node, constructorRight.to.port);
+    }
+    
+    // Remove the original nodes
+    this.deleteNode(eraser);
+    this.deleteNode(constructor);
+  }
+
+  createNodeAt(label, x, y, orientation = 'down') {
+    const node = {
+      id: Date.now() + Math.random(),
+      type: label === 'ε' ? 'circle' : 'triangle',
+      x: x,
+      y: y,
+      label: label,
+      orientation: orientation
+    };
+    this.nodes.push(node);
+    return node;
+  }
+
+  createConnectionBetweenNodes(node1, port1, node2, port2) {
+    const port1Obj = { node: node1, port: { type: port1 } };
+    const port2Obj = { node: node2, port: { type: port2 } };
+    this.createConnection(port1Obj, port2Obj);
+  }
+
+  findAuxiliaryConnection(node, portType) {
+    // Find a connection from the specified auxiliary port of the node
+    return this.connections.find(conn => 
+      conn.from.node === node && conn.from.port === portType
+    );
+  }
+
+  reconnectAuxiliaryPorts(oldNode, newNode) {
+    // Find connections to auxiliary ports of the old node
+    const auxiliaryConnections = this.connections.filter(conn => 
+      (conn.from.node === oldNode && conn.from.port !== 'top') ||
+      (conn.to.node === oldNode && conn.to.port !== 'top')
+    );
+    
+    for (let conn of auxiliaryConnections) {
+      if (conn.from.node === oldNode) {
+        // Reconnect from the new node
+        const newPort = conn.from.port === 'bottom-left' ? 'bottom-left' : 'bottom-right';
+        this.createConnectionBetweenNodes(newNode, newPort, conn.to.node, conn.to.port);
+      } else {
+        // Reconnect to the new node
+        const newPort = conn.to.port === 'bottom-left' ? 'bottom-left' : 'bottom-right';
+        this.createConnectionBetweenNodes(conn.from.node, conn.from.port, newNode, newPort);
+      }
+      
+      // Remove the old connection
+      this.deleteConnection(conn);
+    }
+  }
+
   addNode(type) {
+    // Place new node in the center of the visible area
+    const centerX = this.canvas.width / 2 - this.panOffset.x;
+    const centerY = this.canvas.height / 2 - this.panOffset.y;
+    
+    // Add some offset for multiple nodes
+    const offsetX = (this.nodes.length % 3) * 100 - 100;
+    const offsetY = Math.floor(this.nodes.length / 3) * 100;
+    
     const node = {
       id: Date.now() + Math.random(),
       type: type === 'Eraser' ? 'circle' : 'triangle',
-      x: 100 + this.nodes.length * 150,
-      y: 200,
+      x: centerX + offsetX,
+      y: centerY + offsetY,
       label: type === 'Eraser' ? 'ε' : (type === 'Duplicator' ? 'δ' : 'γ')
     };
     this.nodes.push(node);
@@ -347,6 +606,97 @@ export class CanvasEditor {
     this.connections = [];
     this.selectedPort = null;
     this.tempConnection = null;
+  }
+
+  createTestSetup() {
+    // Clear existing nodes
+    this.clearAll();
+    
+    // Create 12 nodes (2 of each type) arranged in isolated pairs
+    const centerX = this.canvas.width / 2 - this.panOffset.x;
+    const centerY = this.canvas.height / 2 - this.panOffset.y;
+    const spacing = 120;
+    
+    // Create 6 isolated pairs
+    const pairs = {
+      // ε-ε pair
+      eraserEraser1: this.createNodeAt('ε', centerX - 2 * spacing, centerY - 1.5 * spacing),
+      eraserEraser2: this.createNodeAt('ε', centerX - 2 * spacing, centerY - 0.5 * spacing),
+      
+      // ε-δ pair
+      eraserDuplicator1: this.createNodeAt('ε', centerX - 2 * spacing, centerY + 0.5 * spacing),
+      eraserDuplicator2: this.createNodeAt('δ', centerX - 2 * spacing, centerY + 1.5 * spacing),
+      
+      // ε-γ pair
+      eraserConstructor1: this.createNodeAt('ε', centerX, centerY - 1.5 * spacing),
+      eraserConstructor2: this.createNodeAt('γ', centerX, centerY - 0.5 * spacing),
+      
+      // δ-γ pair (opposite orientations)
+      duplicatorConstructor1: this.createNodeAt('δ', centerX, centerY + 0.5 * spacing, 'up'),
+      duplicatorConstructor2: this.createNodeAt('γ', centerX, centerY + 1.5 * spacing, 'down'),
+      
+      // δ-δ pair
+      duplicatorDuplicator1: this.createNodeAt('δ', centerX + 2 * spacing, centerY - 1.5 * spacing),
+      duplicatorDuplicator2: this.createNodeAt('δ', centerX + 2 * spacing, centerY - 0.5 * spacing),
+      
+      // γ-γ pair
+      constructorConstructor1: this.createNodeAt('γ', centerX + 2 * spacing, centerY + 0.5 * spacing),
+      constructorConstructor2: this.createNodeAt('γ', centerX + 2 * spacing, centerY + 1.5 * spacing)
+    };
+    
+    // Create only the principal connections for each isolated pair
+    this.createConnectionBetweenNodes(pairs.eraserEraser1, 'top', pairs.eraserEraser2, 'top');      // ε-ε
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator1, 'top', pairs.eraserDuplicator2, 'top');  // ε-δ
+    this.createConnectionBetweenNodes(pairs.eraserConstructor1, 'top', pairs.eraserConstructor2, 'top'); // ε-γ
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'top', pairs.duplicatorConstructor2, 'top'); // δ-γ
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'top', pairs.duplicatorDuplicator2, 'top'); // δ-δ
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'top', pairs.constructorConstructor2, 'top'); // γ-γ
+    
+    // Add auxiliary α nodes to make cross-connections visible
+    // For ε-δ pair: add α nodes to δ's auxiliary ports
+    const auxAlpha1 = this.createNodeAt('α', centerX - 2 * spacing - 40, centerY + 1.5 * spacing);
+    const auxAlpha2 = this.createNodeAt('α', centerX - 2 * spacing + 40, centerY + 1.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-left', auxAlpha1, 'top');
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-right', auxAlpha2, 'top');
+    
+    // For ε-γ pair: add α nodes to γ's auxiliary ports
+    const auxAlpha3 = this.createNodeAt('α', centerX - 40, centerY - 0.5 * spacing);
+    const auxAlpha4 = this.createNodeAt('α', centerX + 40, centerY - 0.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-left', auxAlpha3, 'top');
+    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-right', auxAlpha4, 'top');
+    
+    // For δ-γ pair: add α nodes to both auxiliary ports
+    const auxAlpha5 = this.createNodeAt('α', centerX - 40, centerY + 0.5 * spacing);
+    const auxAlpha6 = this.createNodeAt('α', centerX + 40, centerY + 0.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-left', auxAlpha5, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-right', auxAlpha6, 'top');
+    
+    const auxAlpha7 = this.createNodeAt('α', centerX - 40, centerY + 1.5 * spacing);
+    const auxAlpha8 = this.createNodeAt('α', centerX + 40, centerY + 1.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-left', auxAlpha7, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-right', auxAlpha8, 'top');
+    
+    // For δ-δ pair: add α nodes to auxiliary ports
+    const auxAlpha9 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY - 1.5 * spacing);
+    const auxAlpha10 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY - 1.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-left', auxAlpha9, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-right', auxAlpha10, 'top');
+    
+    const auxAlpha11 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY - 0.5 * spacing);
+    const auxAlpha12 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY - 0.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-left', auxAlpha11, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-right', auxAlpha12, 'top');
+    
+    // For γ-γ pair: add α nodes to auxiliary ports
+    const auxAlpha13 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY + 0.5 * spacing);
+    const auxAlpha14 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY + 0.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-left', auxAlpha13, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-right', auxAlpha14, 'top');
+    
+    const auxAlpha15 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY + 1.5 * spacing);
+    const auxAlpha16 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY + 1.5 * spacing);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-left', auxAlpha15, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-right', auxAlpha16, 'top');
   }
 
   render() {
@@ -365,10 +715,22 @@ export class CanvasEditor {
       const toPort = this.getConnectionPort(conn.to);
       
       if (fromPort && toPort) {
+        // Check if this is a principal connection (both ports are top ports)
+        const isPrincipalConnection = conn.from.port === 'top' && conn.to.port === 'top';
+        const hasAlphaNode = conn.from.node.label === 'α' || conn.to.node.label === 'α';
+        
         // Highlight hovered connection
         if (this.hoveredConnection === conn) {
           this.ctx.strokeStyle = '#e74c3c';
           this.ctx.lineWidth = 5;
+        } else if (isPrincipalConnection && !hasAlphaNode) {
+          // Highlight principal connections (no α nodes)
+          this.ctx.strokeStyle = '#f39c12';
+          this.ctx.lineWidth = 4;
+        } else if (isPrincipalConnection && hasAlphaNode) {
+          // Dull yellow for α connections (should be active but can't interact)
+          this.ctx.strokeStyle = '#f1c40f';
+          this.ctx.lineWidth = 4;
         } else {
           this.ctx.strokeStyle = '#34495e';
           this.ctx.lineWidth = 3;
@@ -422,20 +784,43 @@ export class CanvasEditor {
     this.ctx.save();
     
     if (node.type === 'triangle') {
-      // Draw triangle
-      this.ctx.fillStyle = '#3498db';
-      this.ctx.strokeStyle = '#2980b9';
+      // Draw triangle with different colors for δ, γ, and α
+      if (node.label === 'δ') {
+        // Duplicator - Blue
+        this.ctx.fillStyle = '#3498db';
+        this.ctx.strokeStyle = '#2980b9';
+      } else if (node.label === 'γ') {
+        // Constructor - Green
+        this.ctx.fillStyle = '#2ecc71';
+        this.ctx.strokeStyle = '#27ae60';
+      } else if (node.label === 'α') {
+        // Arbitrary term - Purple
+        this.ctx.fillStyle = '#9b59b6';
+        this.ctx.strokeStyle = '#8e44ad';
+      } else {
+        // Default triangle color
+        this.ctx.fillStyle = '#3498db';
+        this.ctx.strokeStyle = '#2980b9';
+      }
       this.ctx.lineWidth = 2;
       
       this.ctx.beginPath();
-      this.ctx.moveTo(node.x, node.y - this.nodeSize / 2);
-      this.ctx.lineTo(node.x - this.nodeSize / 2, node.y + this.nodeSize / 2);
-      this.ctx.lineTo(node.x + this.nodeSize / 2, node.y + this.nodeSize / 2);
+      if (node.orientation === 'down') {
+        // Triangle pointing down (N-S)
+        this.ctx.moveTo(node.x, node.y - this.nodeSize / 2);
+        this.ctx.lineTo(node.x - this.nodeSize / 2, node.y + this.nodeSize / 2);
+        this.ctx.lineTo(node.x + this.nodeSize / 2, node.y + this.nodeSize / 2);
+      } else {
+        // Triangle pointing up (S-N)
+        this.ctx.moveTo(node.x, node.y + this.nodeSize / 2);
+        this.ctx.lineTo(node.x - this.nodeSize / 2, node.y - this.nodeSize / 2);
+        this.ctx.lineTo(node.x + this.nodeSize / 2, node.y - this.nodeSize / 2);
+      }
       this.ctx.closePath();
       this.ctx.fill();
       this.ctx.stroke();
     } else if (node.type === 'circle') {
-      // Draw circle
+      // Draw circle (Eraser - Red)
       this.ctx.fillStyle = '#e74c3c';
       this.ctx.strokeStyle = '#c0392b';
       this.ctx.lineWidth = 2;

@@ -33,5 +33,9 @@ document.getElementById("clearAll").addEventListener("click", () => {
   nodeEditor.clearAll();
 });
 
+document.getElementById("testSetup").addEventListener("click", () => {
+  nodeEditor.createTestSetup();
+});
+
 // --- Initial Load ---
 initialize();
