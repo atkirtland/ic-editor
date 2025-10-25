@@ -69,12 +69,96 @@ export function interact(net, agentId1, agentId2) {
   const agent1 = net[agentId1];
   const agent2 = net[agentId2];
 
-  if (!agent1 || !agent2) return net;
+  if (!agent1 || !agent2) {
+    console.log('Missing agents:', agentId1, agentId2);
+    return net;
+  }
 
   const interactionType = [agent1.type, agent2.type].sort().join("");
+  console.log('Interaction type:', interactionType);
 
-  // Rule: δ ↔ γ (Duplication)
-  if (interactionType === "γδ") {
+  // Rule: ε ↔ ε (Both erased)
+  if (interactionType === "εε") {
+    console.log('Executing ε-ε interaction');
+    console.log('Deleting agents:', agentId1, agentId2);
+    console.log('Net before deletion:', Object.keys(net));
+    // Both agents are simply deleted
+    delete net[agentId1];
+    delete net[agentId2];
+    console.log('Net after deletion:', Object.keys(net));
+  }
+  // Rule: ε ↔ δ (Eraser-Duplicator)
+  else if (interactionType === "δε") {
+    const delta = agent1.type === "δ" ? agent1 : agent2;
+    const eraser = agent1.type === "ε" ? agent1 : agent2;
+
+    const eraserA = createEraserAgent();
+    const eraserB = createEraserAgent();
+    net[eraserA.id] = eraserA;
+    net[eraserB.id] = eraserB;
+
+    const deltaAux1 = delta.ports[1];
+    const deltaAux2 = delta.ports[2];
+
+    if (deltaAux1)
+      connect(net, deltaAux1.agentId, deltaAux1.portIndex, eraserA.id, 0);
+    if (deltaAux2)
+      connect(net, deltaAux2.agentId, deltaAux2.portIndex, eraserB.id, 0);
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+  // Rule: ε ↔ γ (Eraser-Constructor)
+  else if (interactionType === "γε") {
+    console.log('Executing ε-γ interaction');
+    const gamma = agent1.type === "γ" ? agent1 : agent2;
+    const eraser = agent1.type === "ε" ? agent1 : agent2;
+
+    const eraserA = createEraserAgent();
+    const eraserB = createEraserAgent();
+    net[eraserA.id] = eraserA;
+    net[eraserB.id] = eraserB;
+
+    const gammaAux1 = gamma.ports[1];
+    const gammaAux2 = gamma.ports[2];
+
+    if (gammaAux1)
+      connect(net, gammaAux1.agentId, gammaAux1.portIndex, eraserA.id, 0);
+    if (gammaAux2)
+      connect(net, gammaAux2.agentId, gammaAux2.portIndex, eraserB.id, 0);
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+  // Rule: δ ↔ δ (Duplicator-Duplicator - Cross-connect)
+  else if (interactionType === "δδ") {
+    const delta1Aux1 = agent1.ports[1];
+    const delta1Aux2 = agent1.ports[2];
+    const delta2Aux1 = agent2.ports[1];
+    const delta2Aux2 = agent2.ports[2];
+
+    if (delta1Aux1 && delta2Aux1)
+      connect(
+        net,
+        delta1Aux1.agentId,
+        delta1Aux1.portIndex,
+        delta2Aux1.agentId,
+        delta2Aux1.portIndex,
+      );
+    if (delta1Aux2 && delta2Aux2)
+      connect(
+        net,
+        delta1Aux2.agentId,
+        delta1Aux2.portIndex,
+        delta2Aux2.agentId,
+        delta2Aux2.portIndex,
+      );
+
+    delete net[agentId1];
+    delete net[agentId2];
+  }
+  // Rule: δ ↔ γ (Duplicator-Constructor)
+  else if (interactionType === "γδ") {
     const delta = agent1.type === "δ" ? agent1 : agent2;
     const gamma = agent1.type === "γ" ? agent1 : agent2;
 
@@ -104,48 +188,29 @@ export function interact(net, agentId1, agentId2) {
     delete net[agentId1];
     delete net[agentId2];
   }
-  // Rule: ε ↔ γ (Erasing)
-  else if (interactionType === "γε") {
-    const gamma = agent1.type === "γ" ? agent1 : agent2;
+  // Rule: γ ↔ γ (Constructor-Constructor - Cross-connect)
+  else if (interactionType === "γγ") {
+    console.log('Executing γ-γ interaction');
+    const gamma1Aux1 = agent1.ports[1];
+    const gamma1Aux2 = agent1.ports[2];
+    const gamma2Aux1 = agent2.ports[1];
+    const gamma2Aux2 = agent2.ports[2];
 
-    const eraserA = createEraserAgent();
-    const eraserB = createEraserAgent();
-    net[eraserA.id] = eraserA;
-    net[eraserB.id] = eraserB;
-
-    const gammaAux1 = gamma.ports[1];
-    const gammaAux2 = gamma.ports[2];
-
-    if (gammaAux1)
-      connect(net, gammaAux1.agentId, gammaAux1.portIndex, eraserA.id, 0);
-    if (gammaAux2)
-      connect(net, gammaAux2.agentId, gammaAux2.portIndex, eraserB.id, 0);
-
-    delete net[agentId1];
-    delete net[agentId2];
-  }
-  // Rule: δ ↔ δ (Annihilation)
-  else if (interactionType === "δδ") {
-    const delta1Aux1 = agent1.ports[1];
-    const delta1Aux2 = agent1.ports[2];
-    const delta2Aux1 = agent2.ports[1];
-    const delta2Aux2 = agent2.ports[2];
-
-    if (delta1Aux1 && delta2Aux1)
+    if (gamma1Aux1 && gamma2Aux1)
       connect(
         net,
-        delta1Aux1.agentId,
-        delta1Aux1.portIndex,
-        delta2Aux1.agentId,
-        delta2Aux1.portIndex,
+        gamma1Aux1.agentId,
+        gamma1Aux1.portIndex,
+        gamma2Aux1.agentId,
+        gamma2Aux1.portIndex,
       );
-    if (delta1Aux2 && delta2Aux2)
+    if (gamma1Aux2 && gamma2Aux2)
       connect(
         net,
-        delta1Aux2.agentId,
-        delta1Aux2.portIndex,
-        delta2Aux2.agentId,
-        delta2Aux2.portIndex,
+        gamma1Aux2.agentId,
+        gamma1Aux2.portIndex,
+        gamma2Aux2.agentId,
+        gamma2Aux2.portIndex,
       );
 
     delete net[agentId1];

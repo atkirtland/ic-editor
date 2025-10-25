@@ -3,6 +3,14 @@
  * Renders triangles (δ, γ) and circles (ε) with ports for connections.
  */
 
+import { 
+  createEraserAgent, 
+  createDuplicatorAgent, 
+  createConstructorAgent, 
+  connect, 
+  interact 
+} from './dataModel.js';
+
 export class CanvasEditor {
   constructor(container) {
     this.container = container;
@@ -19,6 +27,9 @@ export class CanvasEditor {
     this.panStart = { x: 0, y: 0 };
     this.panOffset = { x: 0, y: 0 };
     this.hoveredConnection = null;
+    
+    // Data model state
+    this.net = {}; // The underlying interaction net
     
     // Node dimensions
     this.nodeSize = 60;
@@ -277,6 +288,16 @@ export class CanvasEditor {
     return ports;
   }
 
+  getPortIndex(portType) {
+    // Convert visual port type to data model port index
+    switch (portType) {
+      case 'top': return 0;
+      case 'bottom-left': return 1;
+      case 'bottom-right': return 2;
+      default: return 0;
+    }
+  }
+
   createConnection(port1, port2) {
     // Allow connections between ports on the same node
     // Don't allow connecting a port to itself
@@ -291,6 +312,19 @@ export class CanvasEditor {
     );
     
     if (!exists) {
+      // Convert port types to port indices for data model
+      const port1Index = this.getPortIndex(port1.port.type);
+      const port2Index = this.getPortIndex(port2.port.type);
+      
+      console.log('Creating connection in data model:', port1.node.label, port1.port.type, '↔', port2.node.label, port2.port.type);
+      console.log('Port indices:', port1Index, '↔', port2Index);
+      
+      // Connect in data model
+      connect(this.net, port1.node.id, port1Index, port2.node.id, port2Index);
+      
+      console.log('Connection created. Net state:', Object.keys(this.net).map(id => `${id}:${this.net[id].type}`));
+      
+      // Add to visual connections
       this.connections.push({
         from: { node: port1.node, port: port1.port.type },
         to: { node: port2.node, port: port2.port.type }
@@ -357,52 +391,227 @@ export class CanvasEditor {
   deleteConnection(connection) {
     const index = this.connections.indexOf(connection);
     if (index > -1) {
+      // Remove from data model
+      const fromNode = connection.from.node;
+      const toNode = connection.to.node;
+      const fromPortIndex = this.getPortIndex(connection.from.port);
+      const toPortIndex = this.getPortIndex(connection.to.port);
+      
+      // Disconnect in data model
+      if (this.net[fromNode.id] && this.net[toNode.id]) {
+        this.net[fromNode.id].ports[fromPortIndex] = null;
+        this.net[toNode.id].ports[toPortIndex] = null;
+      }
+      
+      // Remove from visual connections
       this.connections.splice(index, 1);
     }
   }
 
   isPrincipalConnection(connection) {
-    // Only connections between top ports of non-α nodes are active pairs
-    return connection.from.port === 'top' && 
-           connection.to.port === 'top' &&
-           connection.from.node.label !== 'α' && 
-           connection.to.node.label !== 'α';
+    // Check if this connection represents an active pair in the data model
+    const fromNode = connection.from.node;
+    const toNode = connection.to.node;
+    
+    console.log('Checking if principal connection:', fromNode.label, '↔', toNode.label);
+    console.log('Ports:', connection.from.port, '↔', connection.to.port);
+    
+    // Must be top port connections
+    if (connection.from.port !== 'top' || connection.to.port !== 'top') {
+      console.log('Not top ports - not principal');
+      return false;
+    }
+    
+    // Check if both agents exist in data model and are connected via port 0
+    const fromAgent = this.net[fromNode.id];
+    const toAgent = this.net[toNode.id];
+    
+    console.log('Agents in data model:', !!fromAgent, !!toAgent);
+    
+    if (!fromAgent || !toAgent) {
+      console.log('Missing agents in data model - not principal');
+      return false;
+    }
+    
+    // Check if they are connected via port 0 (principal connection)
+    const isConnected = fromAgent.ports[0] && fromAgent.ports[0].agentId === toNode.id &&
+           toAgent.ports[0] && toAgent.ports[0].agentId === fromNode.id;
+    
+    console.log('Is connected via port 0:', isConnected);
+    console.log('From agent port 0:', fromAgent.ports[0]);
+    console.log('To agent port 0:', toAgent.ports[0]);
+    
+    return isConnected;
+  }
+
+  getActivePairs() {
+    // Compute active pairs from the data model
+    const activePairs = [];
+    
+    for (const agentId in this.net) {
+      const agent = this.net[agentId];
+      if (agent.ports[0] && agent.ports[0].agentId) {
+        const connectedAgentId = agent.ports[0].agentId;
+        const connectedAgent = this.net[connectedAgentId];
+        
+        // Check if this is a principal connection (both agents connected via port 0)
+        if (connectedAgent && connectedAgent.ports[0] && 
+            connectedAgent.ports[0].agentId === agentId) {
+          // Avoid duplicates by only adding when agentId < connectedAgentId
+          if (agentId < connectedAgentId) {
+            activePairs.push({
+              agent1: agent,
+              agent2: connectedAgent,
+              agent1Id: agentId,
+              agent2Id: connectedAgentId
+            });
+          }
+        }
+      }
+    }
+    
+    return activePairs;
+  }
+
+  syncGUIFromDataModel(interactionCenter = null) {
+    // Update nodes based on data model
+    const newNodes = [];
+    const newConnections = [];
+    const nodeMap = {}; // Map agent IDs to visual nodes
+    const newAgentIds = []; // Track which agents are new
+    
+    console.log('syncGUIFromDataModel - Net has', Object.keys(this.net).length, 'agents');
+    console.log('syncGUIFromDataModel - Current GUI has', this.nodes.length, 'nodes');
+    
+    // First pass: create all visual nodes
+    for (const agentId in this.net) {
+      const agent = this.net[agentId];
+      const existingNode = this.nodes.find(n => n.id === agentId);
+      
+      let node;
+      if (existingNode) {
+        // Keep existing visual properties
+        node = existingNode;
+      } else {
+        // This is a new agent created by the interaction
+        newAgentIds.push(agentId);
+        
+        // Place new nodes around the interaction center
+        let x, y;
+        if (interactionCenter) {
+          // Place new nodes in a circle around the interaction center
+          const angle = (newAgentIds.length - 1) * (2 * Math.PI / 4); // Space them out
+          const radius = 80;
+          x = interactionCenter.x + Math.cos(angle) * radius;
+          y = interactionCenter.y + Math.sin(angle) * radius;
+        } else {
+          // Fallback to random placement
+          x = 100 + Math.random() * 200;
+          y = 100 + Math.random() * 200;
+        }
+        
+        node = {
+          id: agentId,
+          type: agent.type === 'ε' ? 'circle' : 'triangle',
+          x: x,
+          y: y,
+          label: agent.type
+        };
+      }
+      newNodes.push(node);
+      nodeMap[agentId] = node;
+    }
+    
+    // Second pass: create connections
+    const processedConnections = new Set();
+    
+    for (const agentId in this.net) {
+      const agent = this.net[agentId];
+      
+      for (let portIndex = 0; portIndex < agent.ports.length; portIndex++) {
+        const portConnection = agent.ports[portIndex];
+        if (portConnection && portConnection.agentId) {
+          const connectedAgentId = portConnection.agentId;
+          const connectedPortIndex = portConnection.portIndex;
+          
+          // Create a unique key for this connection to avoid duplicates
+          const connectionKey = agentId < connectedAgentId ? 
+            `${agentId}-${portIndex}-${connectedAgentId}-${connectedPortIndex}` :
+            `${connectedAgentId}-${connectedPortIndex}-${agentId}-${portIndex}`;
+          
+          if (!processedConnections.has(connectionKey)) {
+            processedConnections.add(connectionKey);
+            
+            const fromNode = nodeMap[agentId];
+            const toNode = nodeMap[connectedAgentId];
+            
+            if (fromNode && toNode) {
+              const portType = this.getPortTypeFromIndex(portIndex);
+              const connectedPortType = this.getPortTypeFromIndex(connectedPortIndex);
+              
+              newConnections.push({
+                from: { node: fromNode, port: portType },
+                to: { node: toNode, port: connectedPortType }
+              });
+            }
+          }
+        }
+      }
+    }
+    
+    // Update the GUI state
+    console.log('GUI sync - Old nodes:', this.nodes.length, 'New nodes:', newNodes.length);
+    console.log('Old connections:', this.connections.length, 'New connections:', newConnections.length);
+    console.log('GUI sync - Setting nodes to:', newNodes.map(n => n.id));
+    console.log('GUI sync - Old node IDs:', this.nodes.map(n => n.id));
+    console.log('GUI sync - New node IDs:', newNodes.map(n => n.id));
+    this.nodes = newNodes;
+    this.connections = newConnections;
+  }
+
+  getPortTypeFromIndex(portIndex) {
+    // Convert data model port index to visual port type
+    switch (portIndex) {
+      case 0: return 'top';
+      case 1: return 'bottom-left';
+      case 2: return 'bottom-right';
+      default: return 'top';
+    }
   }
 
   interactWithPair(connection) {
     const fromNode = connection.from.node;
     const toNode = connection.to.node;
     
-    // Remove the principal connection
-    this.deleteConnection(connection);
+    console.log('Interacting with pair:', fromNode.label, '↔', toNode.label);
+    console.log('Agent IDs:', fromNode.id, '↔', toNode.id);
+    console.log('Net before interaction:', Object.keys(this.net).length, 'agents');
+    console.log('Agents before:', Object.keys(this.net));
     
-    // Apply interaction rules based on node types
-    if (fromNode.label === 'ε' && toNode.label === 'ε') {
-      // ε-ε interaction: both nodes are erased
-      this.deleteNode(fromNode);
-      this.deleteNode(toNode);
-    } else if (fromNode.label === 'δ' && toNode.label === 'δ') {
-      // δ-δ interaction: cross-connect the auxiliary ports
-      this.duplicatorInteraction(fromNode, toNode);
-    } else if (fromNode.label === 'γ' && toNode.label === 'γ') {
-      // γ-γ interaction: cross-connect the auxiliary ports
-      this.constructorInteraction(fromNode, toNode);
-    } else if ((fromNode.label === 'δ' && toNode.label === 'γ') || 
-               (fromNode.label === 'γ' && toNode.label === 'δ')) {
-      // δ-γ interaction: cross-connect auxiliary ports
-      this.duplicatorConstructorInteraction(fromNode, toNode);
-    } else if ((fromNode.label === 'ε' && toNode.label === 'δ') || 
-               (fromNode.label === 'δ' && toNode.label === 'ε')) {
-      // ε-δ interaction: connect ε to δ's auxiliary ports
-      this.eraserDuplicatorInteraction(fromNode, toNode);
-    } else if ((fromNode.label === 'ε' && toNode.label === 'γ') || 
-               (fromNode.label === 'γ' && toNode.label === 'ε')) {
-      // ε-γ interaction: connect ε to γ's auxiliary ports
-      this.eraserConstructorInteraction(fromNode, toNode);
-    }
+    // Calculate the center point of the interaction for placing new nodes
+    const interactionCenter = {
+      x: (fromNode.x + toNode.x) / 2,
+      y: (fromNode.y + toNode.y) / 2
+    };
+    
+    // Use data model to perform the interaction
+    console.log('Net before calling interact:', Object.keys(this.net).length, 'agents');
+    const newNet = interact(this.net, fromNode.id, toNode.id);
+    console.log('Returned net from interact:', Object.keys(newNet).length, 'agents');
+    this.net = newNet;
+    
+    console.log('Net after interaction:', Object.keys(this.net).length, 'agents');
+    console.log('Agents after:', Object.keys(this.net));
+    console.log('Net object:', this.net);
+    
+    // Update GUI to reflect the data model changes, using the interaction center
+    this.syncGUIFromDataModel(interactionCenter);
   }
 
   deleteNode(node) {
+    // Remove from data model
+    delete this.net[node.id];
+    
     // Remove all connections involving this node
     this.connections = this.connections.filter(conn => 
       conn.from.node !== node && conn.to.node !== node
@@ -534,8 +743,25 @@ export class CanvasEditor {
   }
 
   createNodeAt(label, x, y, orientation = 'down') {
+    // Create agent in data model
+    let agent;
+    if (label === 'ε') {
+      agent = createEraserAgent();
+    } else if (label === 'δ') {
+      agent = createDuplicatorAgent();
+    } else if (label === 'γ') {
+      agent = createConstructorAgent();
+    } else if (label === 'α') {
+      // For α nodes, we'll create a simple agent structure
+      agent = { id: `agent_${Date.now()}_${Math.random()}`, type: 'α', ports: [null] };
+    }
+    
+    // Add agent to data model
+    this.net[agent.id] = agent;
+    
+    // Create visual node
     const node = {
-      id: Date.now() + Math.random(),
+      id: agent.id, // Use the same ID as the agent
       type: label === 'ε' ? 'circle' : 'triangle',
       x: x,
       y: y,
@@ -591,8 +817,22 @@ export class CanvasEditor {
     const offsetX = (this.nodes.length % 3) * 100 - 100;
     const offsetY = Math.floor(this.nodes.length / 3) * 100;
     
+    // Create agent in data model
+    let agent;
+    if (type === 'Eraser') {
+      agent = createEraserAgent();
+    } else if (type === 'Duplicator') {
+      agent = createDuplicatorAgent();
+    } else if (type === 'Constructor') {
+      agent = createConstructorAgent();
+    }
+    
+    // Add agent to data model
+    this.net[agent.id] = agent;
+    
+    // Create visual node
     const node = {
-      id: Date.now() + Math.random(),
+      id: agent.id, // Use the same ID as the agent
       type: type === 'Eraser' ? 'circle' : 'triangle',
       x: centerX + offsetX,
       y: centerY + offsetY,
@@ -604,6 +844,7 @@ export class CanvasEditor {
   clearAll() {
     this.nodes = [];
     this.connections = [];
+    this.net = {}; // Clear data model
     this.selectedPort = null;
     this.tempConnection = null;
   }
@@ -612,91 +853,41 @@ export class CanvasEditor {
     // Clear existing nodes
     this.clearAll();
     
-    // Create 12 nodes (2 of each type) arranged in isolated pairs
+    // Create simple test pairs for debugging
     const centerX = this.canvas.width / 2 - this.panOffset.x;
     const centerY = this.canvas.height / 2 - this.panOffset.y;
     const spacing = 120;
     
-    // Create 6 isolated pairs
+    // Create simple test pairs for debugging
     const pairs = {
-      // ε-ε pair
-      eraserEraser1: this.createNodeAt('ε', centerX - 2 * spacing, centerY - 1.5 * spacing),
-      eraserEraser2: this.createNodeAt('ε', centerX - 2 * spacing, centerY - 0.5 * spacing),
+      // ε-ε pair (should both disappear)
+      eraserEraser1: this.createNodeAt('ε', centerX - spacing, centerY - spacing),
+      eraserEraser2: this.createNodeAt('ε', centerX - spacing, centerY + spacing),
       
-      // ε-δ pair
-      eraserDuplicator1: this.createNodeAt('ε', centerX - 2 * spacing, centerY + 0.5 * spacing),
-      eraserDuplicator2: this.createNodeAt('δ', centerX - 2 * spacing, centerY + 1.5 * spacing),
+      // ε-γ pair (should create two ε nodes)
+      eraserConstructor1: this.createNodeAt('ε', centerX, centerY - spacing),
+      eraserConstructor2: this.createNodeAt('γ', centerX, centerY + spacing),
       
-      // ε-γ pair
-      eraserConstructor1: this.createNodeAt('ε', centerX, centerY - 1.5 * spacing),
-      eraserConstructor2: this.createNodeAt('γ', centerX, centerY - 0.5 * spacing),
-      
-      // δ-γ pair (opposite orientations)
-      duplicatorConstructor1: this.createNodeAt('δ', centerX, centerY + 0.5 * spacing, 'up'),
-      duplicatorConstructor2: this.createNodeAt('γ', centerX, centerY + 1.5 * spacing, 'down'),
-      
-      // δ-δ pair
-      duplicatorDuplicator1: this.createNodeAt('δ', centerX + 2 * spacing, centerY - 1.5 * spacing),
-      duplicatorDuplicator2: this.createNodeAt('δ', centerX + 2 * spacing, centerY - 0.5 * spacing),
-      
-      // γ-γ pair
-      constructorConstructor1: this.createNodeAt('γ', centerX + 2 * spacing, centerY + 0.5 * spacing),
-      constructorConstructor2: this.createNodeAt('γ', centerX + 2 * spacing, centerY + 1.5 * spacing)
+      // γ-γ pair (should cross-connect)
+      constructorConstructor1: this.createNodeAt('γ', centerX + spacing, centerY - spacing),
+      constructorConstructor2: this.createNodeAt('γ', centerX + spacing, centerY + spacing)
     };
     
     // Create only the principal connections for each isolated pair
     this.createConnectionBetweenNodes(pairs.eraserEraser1, 'top', pairs.eraserEraser2, 'top');      // ε-ε
-    this.createConnectionBetweenNodes(pairs.eraserDuplicator1, 'top', pairs.eraserDuplicator2, 'top');  // ε-δ
     this.createConnectionBetweenNodes(pairs.eraserConstructor1, 'top', pairs.eraserConstructor2, 'top'); // ε-γ
-    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'top', pairs.duplicatorConstructor2, 'top'); // δ-γ
-    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'top', pairs.duplicatorDuplicator2, 'top'); // δ-δ
     this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'top', pairs.constructorConstructor2, 'top'); // γ-γ
     
-    // Add auxiliary α nodes to make cross-connections visible
-    // For ε-δ pair: add α nodes to δ's auxiliary ports
-    const auxAlpha1 = this.createNodeAt('α', centerX - 2 * spacing - 40, centerY + 1.5 * spacing);
-    const auxAlpha2 = this.createNodeAt('α', centerX - 2 * spacing + 40, centerY + 1.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-left', auxAlpha1, 'top');
-    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-right', auxAlpha2, 'top');
+    // Add auxiliary α nodes to make cross-connections visible for γ-γ pair
+    const auxAlpha1 = this.createNodeAt('α', centerX + spacing - 40, centerY - spacing);
+    const auxAlpha2 = this.createNodeAt('α', centerX + spacing + 40, centerY - spacing);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-left', auxAlpha1, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-right', auxAlpha2, 'top');
     
-    // For ε-γ pair: add α nodes to γ's auxiliary ports
-    const auxAlpha3 = this.createNodeAt('α', centerX - 40, centerY - 0.5 * spacing);
-    const auxAlpha4 = this.createNodeAt('α', centerX + 40, centerY - 0.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-left', auxAlpha3, 'top');
-    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-right', auxAlpha4, 'top');
-    
-    // For δ-γ pair: add α nodes to both auxiliary ports
-    const auxAlpha5 = this.createNodeAt('α', centerX - 40, centerY + 0.5 * spacing);
-    const auxAlpha6 = this.createNodeAt('α', centerX + 40, centerY + 0.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-left', auxAlpha5, 'top');
-    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-right', auxAlpha6, 'top');
-    
-    const auxAlpha7 = this.createNodeAt('α', centerX - 40, centerY + 1.5 * spacing);
-    const auxAlpha8 = this.createNodeAt('α', centerX + 40, centerY + 1.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-left', auxAlpha7, 'top');
-    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-right', auxAlpha8, 'top');
-    
-    // For δ-δ pair: add α nodes to auxiliary ports
-    const auxAlpha9 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY - 1.5 * spacing);
-    const auxAlpha10 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY - 1.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-left', auxAlpha9, 'top');
-    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-right', auxAlpha10, 'top');
-    
-    const auxAlpha11 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY - 0.5 * spacing);
-    const auxAlpha12 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY - 0.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-left', auxAlpha11, 'top');
-    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-right', auxAlpha12, 'top');
-    
-    // For γ-γ pair: add α nodes to auxiliary ports
-    const auxAlpha13 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY + 0.5 * spacing);
-    const auxAlpha14 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY + 0.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-left', auxAlpha13, 'top');
-    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-right', auxAlpha14, 'top');
-    
-    const auxAlpha15 = this.createNodeAt('α', centerX + 2 * spacing - 40, centerY + 1.5 * spacing);
-    const auxAlpha16 = this.createNodeAt('α', centerX + 2 * spacing + 40, centerY + 1.5 * spacing);
-    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-left', auxAlpha15, 'top');
-    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-right', auxAlpha16, 'top');
+    const auxAlpha3 = this.createNodeAt('α', centerX + spacing - 40, centerY + spacing);
+    const auxAlpha4 = this.createNodeAt('α', centerX + spacing + 40, centerY + spacing);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-left', auxAlpha3, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-right', auxAlpha4, 'top');
   }
 
   render() {
