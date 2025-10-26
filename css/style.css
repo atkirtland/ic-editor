@@ -75,6 +75,31 @@ body {
   margin: 5px 0 0 0;
 }
 
+/* Physics controls styling */
+.physics-controls {
+  font-size: 0.9em;
+}
+
+.physics-controls label {
+  display: block;
+  margin: 5px 0;
+  color: #555;
+}
+
+.physics-controls input[type="checkbox"] {
+  margin-right: 5px;
+}
+
+.physics-controls input[type="range"] {
+  width: 100px;
+  margin: 0 5px;
+}
+
+.physics-controls span {
+  font-weight: bold;
+  color: #2c3e50;
+}
+
 /* Flexible Node Editor styling */
 .node {
   cursor: pointer;

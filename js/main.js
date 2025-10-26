@@ -37,5 +37,20 @@ document.getElementById("testSetup").addEventListener("click", () => {
   nodeEditor.createTestSetup();
 });
 
+// Physics controls
+document.getElementById("physicsToggle").addEventListener("change", (e) => {
+  nodeEditor.physicsEnabled = e.target.checked;
+});
+
+document.getElementById("physicsForce").addEventListener("input", (e) => {
+  nodeEditor.physicsForce = parseFloat(e.target.value);
+  document.getElementById("forceValue").textContent = e.target.value;
+});
+
+document.getElementById("minDistance").addEventListener("input", (e) => {
+  nodeEditor.minDistance = parseInt(e.target.value);
+  document.getElementById("distanceValue").textContent = e.target.value;
+});
+
 // --- Initial Load ---
 initialize();

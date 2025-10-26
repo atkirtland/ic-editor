@@ -28,6 +28,12 @@ export class CanvasEditor {
     this.panOffset = { x: 0, y: 0 };
     this.hoveredConnection = null;
     
+    // Physics simulation
+    this.physicsEnabled = true;
+    this.physicsForce = 0.1;
+    this.minDistance = 80;
+    this.damping = 0.95;
+    
     // Data model state
     this.net = {}; // The underlying interaction net
     
@@ -260,22 +266,41 @@ export class CanvasEditor {
     const ports = [];
     
     if (node.type === 'triangle') {
-      // 1 top port, 2 bottom ports
-      ports.push({
-        x: node.x,
-        y: node.y - this.nodeSize / 2 - this.portSize,
-        type: 'top'
-      });
-      ports.push({
-        x: node.x - this.portSpacing,
-        y: node.y + this.nodeSize / 2 + this.portSize,
-        type: 'bottom-left'
-      });
-      ports.push({
-        x: node.x + this.portSpacing,
-        y: node.y + this.nodeSize / 2 + this.portSize,
-        type: 'bottom-right'
-      });
+      if (node.orientation === 'up') {
+        // Flipped triangle: 1 bottom port (principal), 2 top ports (auxiliary)
+        ports.push({
+          x: node.x,
+          y: node.y + this.nodeSize / 2 + this.portSize,
+          type: 'top' // Still called 'top' for consistency with data model
+        });
+        ports.push({
+          x: node.x - this.portSpacing,
+          y: node.y - this.nodeSize / 2 - this.portSize,
+          type: 'bottom-left'
+        });
+        ports.push({
+          x: node.x + this.portSpacing,
+          y: node.y - this.nodeSize / 2 - this.portSize,
+          type: 'bottom-right'
+        });
+      } else {
+        // Normal triangle (down): 1 top port (principal), 2 bottom ports (auxiliary)
+        ports.push({
+          x: node.x,
+          y: node.y - this.nodeSize / 2 - this.portSize,
+          type: 'top'
+        });
+        ports.push({
+          x: node.x - this.portSpacing,
+          y: node.y + this.nodeSize / 2 + this.portSize,
+          type: 'bottom-left'
+        });
+        ports.push({
+          x: node.x + this.portSpacing,
+          y: node.y + this.nodeSize / 2 + this.portSize,
+          type: 'bottom-right'
+        });
+      }
     } else if (node.type === 'circle') {
       // 1 top port
       ports.push({
@@ -515,7 +540,10 @@ export class CanvasEditor {
           type: agent.type === 'ε' ? 'circle' : 'triangle',
           x: x,
           y: y,
-          label: agent.type
+          label: agent.type,
+          vx: 0, // velocity x
+          vy: 0, // velocity y
+          orientation: agent.type === 'δ' ? 'up' : 'down' // Only δ nodes should be flipped (principal port at bottom)
         };
       }
       newNodes.push(node);
@@ -766,7 +794,9 @@ export class CanvasEditor {
       x: x,
       y: y,
       label: label,
-      orientation: orientation
+      orientation: orientation,
+      vx: 0, // velocity x
+      vy: 0  // velocity y
     };
     this.nodes.push(node);
     return node;
@@ -836,7 +866,9 @@ export class CanvasEditor {
       type: type === 'Eraser' ? 'circle' : 'triangle',
       x: centerX + offsetX,
       y: centerY + offsetY,
-      label: type === 'Eraser' ? 'ε' : (type === 'Duplicator' ? 'δ' : 'γ')
+      label: type === 'Eraser' ? 'ε' : (type === 'Duplicator' ? 'δ' : 'γ'),
+      vx: 0, // velocity x
+      vy: 0  // velocity y
     };
     this.nodes.push(node);
   }
@@ -849,48 +881,157 @@ export class CanvasEditor {
     this.tempConnection = null;
   }
 
+  updatePhysics() {
+    if (!this.physicsEnabled) return;
+    
+    // Apply repulsion forces between all nodes
+    for (let i = 0; i < this.nodes.length; i++) {
+      for (let j = i + 1; j < this.nodes.length; j++) {
+        const node1 = this.nodes[i];
+        const node2 = this.nodes[j];
+        
+        const dx = node2.x - node1.x;
+        const dy = node2.y - node1.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        
+        if (distance < this.minDistance && distance > 0) {
+          // Calculate repulsion force
+          const force = this.physicsForce * (this.minDistance - distance) / distance;
+          const fx = dx * force;
+          const fy = dy * force;
+          
+          // Apply forces (equal and opposite)
+          node1.vx -= fx;
+          node1.vy -= fy;
+          node2.vx += fx;
+          node2.vy += fy;
+        }
+      }
+    }
+    
+    // Update positions and apply damping
+    for (let node of this.nodes) {
+      // Skip physics for nodes being dragged
+      if (this.isDragging && this.dragNode === node) continue;
+      
+      node.x += node.vx;
+      node.y += node.vy;
+      
+      // Apply damping
+      node.vx *= this.damping;
+      node.vy *= this.damping;
+      
+      // Keep nodes within reasonable bounds
+      const margin = 50;
+      if (node.x < margin) {
+        node.x = margin;
+        node.vx = 0;
+      }
+      if (node.x > this.canvas.width - margin) {
+        node.x = this.canvas.width - margin;
+        node.vx = 0;
+      }
+      if (node.y < margin) {
+        node.y = margin;
+        node.vy = 0;
+      }
+      if (node.y > this.canvas.height - margin) {
+        node.y = this.canvas.height - margin;
+        node.vy = 0;
+      }
+    }
+  }
+
   createTestSetup() {
     // Clear existing nodes
     this.clearAll();
     
-    // Create simple test pairs for debugging
+    // Create test pairs for all 6 possible interactions
     const centerX = this.canvas.width / 2 - this.panOffset.x;
     const centerY = this.canvas.height / 2 - this.panOffset.y;
-    const spacing = 120;
+    const spacing = 100;
     
-    // Create simple test pairs for debugging
+    // Create all 6 interaction pairs in a 3x2 grid
     const pairs = {
-      // ε-ε pair (should both disappear)
-      eraserEraser1: this.createNodeAt('ε', centerX - spacing, centerY - spacing),
-      eraserEraser2: this.createNodeAt('ε', centerX - spacing, centerY + spacing),
+      // Row 1: ε-ε, ε-δ, ε-γ
+      eraserEraser1: this.createNodeAt('ε', centerX - spacing * 2, centerY - spacing),
+      eraserEraser2: this.createNodeAt('ε', centerX - spacing * 2, centerY + spacing),
       
-      // ε-γ pair (should create two ε nodes)
-      eraserConstructor1: this.createNodeAt('ε', centerX, centerY - spacing),
-      eraserConstructor2: this.createNodeAt('γ', centerX, centerY + spacing),
+      eraserDuplicator1: this.createNodeAt('ε', centerX, centerY - spacing),
+      eraserDuplicator2: this.createNodeAt('δ', centerX, centerY + spacing),
       
-      // γ-γ pair (should cross-connect)
-      constructorConstructor1: this.createNodeAt('γ', centerX + spacing, centerY - spacing),
-      constructorConstructor2: this.createNodeAt('γ', centerX + spacing, centerY + spacing)
+      eraserConstructor1: this.createNodeAt('ε', centerX + spacing * 2, centerY - spacing),
+      eraserConstructor2: this.createNodeAt('γ', centerX + spacing * 2, centerY + spacing),
+      
+      // Row 2: δ-δ, δ-γ, γ-γ
+      duplicatorDuplicator1: this.createNodeAt('δ', centerX - spacing * 2, centerY - spacing * 3, 'down'), // δ on top, normal orientation
+      duplicatorDuplicator2: this.createNodeAt('δ', centerX - spacing * 2, centerY - spacing * 5, 'up'), // δ on bottom, flipped orientation
+      
+      duplicatorConstructor1: this.createNodeAt('γ', centerX, centerY - spacing * 3, 'down'), // γ on top, normal orientation
+      duplicatorConstructor2: this.createNodeAt('δ', centerX, centerY - spacing * 5, 'up'), // δ on bottom, flipped orientation
+      
+      constructorConstructor1: this.createNodeAt('γ', centerX + spacing * 2, centerY - spacing * 3, 'down'), // γ on top, normal orientation
+      constructorConstructor2: this.createNodeAt('γ', centerX + spacing * 2, centerY - spacing * 5, 'up') // γ on bottom, flipped orientation
     };
     
-    // Create only the principal connections for each isolated pair
+    // Create principal connections for all pairs
     this.createConnectionBetweenNodes(pairs.eraserEraser1, 'top', pairs.eraserEraser2, 'top');      // ε-ε
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator1, 'top', pairs.eraserDuplicator2, 'top'); // ε-δ
     this.createConnectionBetweenNodes(pairs.eraserConstructor1, 'top', pairs.eraserConstructor2, 'top'); // ε-γ
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'top', pairs.duplicatorDuplicator2, 'top'); // δ-δ
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'top', pairs.duplicatorConstructor2, 'top'); // δ-γ
     this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'top', pairs.constructorConstructor2, 'top'); // γ-γ
     
-    // Add auxiliary α nodes to make cross-connections visible for γ-γ pair
-    const auxAlpha1 = this.createNodeAt('α', centerX + spacing - 40, centerY - spacing);
-    const auxAlpha2 = this.createNodeAt('α', centerX + spacing + 40, centerY - spacing);
-    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-left', auxAlpha1, 'top');
-    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-right', auxAlpha2, 'top');
+    // Add auxiliary α nodes for ε-δ pair (positioned near the δ node)
+    const auxAlphaEraserDuplicator1 = this.createNodeAt('α', centerX - 40, centerY + spacing);
+    const auxAlphaEraserDuplicator2 = this.createNodeAt('α', centerX + 40, centerY + spacing);
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-left', auxAlphaEraserDuplicator1, 'top');
+    this.createConnectionBetweenNodes(pairs.eraserDuplicator2, 'bottom-right', auxAlphaEraserDuplicator2, 'top');
     
-    const auxAlpha3 = this.createNodeAt('α', centerX + spacing - 40, centerY + spacing);
-    const auxAlpha4 = this.createNodeAt('α', centerX + spacing + 40, centerY + spacing);
-    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-left', auxAlpha3, 'top');
-    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-right', auxAlpha4, 'top');
+    // Add auxiliary α nodes for ε-γ pair (positioned near the γ node)
+    const auxAlphaEraserConstructor1 = this.createNodeAt('α', centerX + spacing * 2 - 40, centerY + spacing);
+    const auxAlphaEraserConstructor2 = this.createNodeAt('α', centerX + spacing * 2 + 40, centerY + spacing);
+    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-left', auxAlphaEraserConstructor1, 'top');
+    this.createConnectionBetweenNodes(pairs.eraserConstructor2, 'bottom-right', auxAlphaEraserConstructor2, 'top');
+    
+    // Add auxiliary α nodes for δ-δ pair to make cross-connections visible
+    const auxAlpha1 = this.createNodeAt('α', centerX - spacing * 2 - 40, centerY - spacing * 3);
+    const auxAlpha2 = this.createNodeAt('α', centerX - spacing * 2 + 40, centerY - spacing * 3);
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-left', auxAlpha1, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator1, 'bottom-right', auxAlpha2, 'top');
+    
+    const auxAlpha3 = this.createNodeAt('α', centerX - spacing * 2 - 40, centerY - spacing * 5);
+    const auxAlpha4 = this.createNodeAt('α', centerX - spacing * 2 + 40, centerY - spacing * 5);
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-left', auxAlpha3, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorDuplicator2, 'bottom-right', auxAlpha4, 'top');
+    
+    // Add auxiliary α nodes for δ-γ pair
+    const auxAlpha5 = this.createNodeAt('α', centerX - 40, centerY - spacing * 3);
+    const auxAlpha6 = this.createNodeAt('α', centerX + 40, centerY - spacing * 3);
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-left', auxAlpha5, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor1, 'bottom-right', auxAlpha6, 'top');
+    
+    const auxAlpha7 = this.createNodeAt('α', centerX - 40, centerY - spacing * 5);
+    const auxAlpha8 = this.createNodeAt('α', centerX + 40, centerY - spacing * 5);
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-left', auxAlpha7, 'top');
+    this.createConnectionBetweenNodes(pairs.duplicatorConstructor2, 'bottom-right', auxAlpha8, 'top');
+    
+    // Add auxiliary α nodes for γ-γ pair
+    const auxAlpha9 = this.createNodeAt('α', centerX + spacing * 2 - 40, centerY - spacing * 3);
+    const auxAlpha10 = this.createNodeAt('α', centerX + spacing * 2 + 40, centerY - spacing * 3);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-left', auxAlpha9, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor1, 'bottom-right', auxAlpha10, 'top');
+    
+    const auxAlpha11 = this.createNodeAt('α', centerX + spacing * 2 - 40, centerY - spacing * 5);
+    const auxAlpha12 = this.createNodeAt('α', centerX + spacing * 2 + 40, centerY - spacing * 5);
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-left', auxAlpha11, 'top');
+    this.createConnectionBetweenNodes(pairs.constructorConstructor2, 'bottom-right', auxAlpha12, 'top');
   }
 
   render() {
+    // Update physics simulation
+    this.updatePhysics();
+    
     // Clear canvas
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     
